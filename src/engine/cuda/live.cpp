@@ -349,6 +349,7 @@ class LiveEngine final : public Engine {
             stats.generated_tokens = dec.generated_tokens;
             stats.spec_rounds = dec.rounds;
             stats.spec_accepted_tokens = dec.accepted_tokens;
+            stats.spec_verified_tokens = dec.verified_tokens;
             stats.finish = (hit_ctx_cap && dec.finish == FinishReason::length)
                                ? FinishReason::ctx_limit
                                : dec.finish;

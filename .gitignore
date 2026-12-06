@@ -11,6 +11,12 @@ __pycache__/
 compile_commands.json
 build-*/
 work/
-results/*/*.log
 results/S0-01/ingine_draft_shortlist.bin
 .env
+
+# Generated runtime and build logs
+*.log
+*.log.[0-9]*
+
+# Local workstation scripts, reports, and benchmark artifacts
+/local-workstation/

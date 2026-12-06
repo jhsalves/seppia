@@ -416,7 +416,7 @@ void Inkling2Runtime::save_device_checkpoint() {
     state_->save_checkpoint(scratch_->checkpoint_ptr, stream_.get());
 }
 
-void Inkling2Runtime::restore_device_checkpoint() {
+void Inkling2Runtime::restore_device_checkpoint(std::span<const int32_t>) {
     state_->restore_checkpoint(scratch_->checkpoint_ptr, stream_.get());
 }
 

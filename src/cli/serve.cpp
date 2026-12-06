@@ -105,6 +105,7 @@ int serve(int argc, char** argv) {
     double top_p = -1.0;
     int top_k = -1;
     bool no_banner = false;
+    bool no_thinking = false;
 
     ArgParser ap("seppia serve", "OpenAI-compatible HTTP/SSE server and offline seppia chat UI.");
     add_engine_flags(ap, ef);
@@ -117,6 +118,7 @@ int serve(int argc, char** argv) {
     ap.option("--log-level", "LEVEL", "TRACE, DEBUG, INFO, WARN, ERROR, OFF (default: INFO)", &log_level);
     ap.advanced_flag("--no-banner", "suppress startup banner", &no_banner);
     ap.option("--temperature", "F", "default sampling temperature [0, 2]", &temperature);
+    ap.flag("--no-thinking", "disable thinking by default (requests may override)", &no_thinking);
     ap.option("--top-p", "F", "default nucleus sampling top_p (0, 1]", &top_p);
     ap.option("--top-k", "N", "default top_k (0 = off)", &top_k);
     ap.toggle("--structured-outputs", "on|off",
@@ -182,8 +184,12 @@ int serve(int argc, char** argv) {
         serve::ServerOptions srv_opts;
         srv_opts.max_queue = max_queue;
         srv_opts.structured_outputs = (so_lower == "on");
+        srv_opts.enable_thinking = !no_thinking;
         srv_opts.max_model_len = max_model_len;
         srv_opts.model_id = model_id;
+        const auto model_path = options.model_path.u8string();
+        srv_opts.model_path = std::string(model_path.begin(), model_path.end());
+        srv_opts.build_info = "seppia v" + std::string(k_version);
         srv_opts.sampling = generation_defaults(options.model_path);
         if (ap.given("--temperature")) srv_opts.sampling.temperature = static_cast<float>(temperature);
         if (ap.given("--top-p")) srv_opts.sampling.top_p = static_cast<float>(top_p);

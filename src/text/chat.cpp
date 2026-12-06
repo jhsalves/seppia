@@ -582,6 +582,10 @@ ChatFormat ChatFormat::load(const std::filesystem::path& model_path) {
 
 const Tokenizer& ChatFormat::tokenizer() const { return data_->tokenizer; }
 
+const std::string& ChatFormat::template_source() const noexcept {
+    return data_->chat_template.source();
+}
+
 std::vector<int32_t> ChatFormat::stop_ids() const {
     std::vector<int32_t> ids(data_->stop_ids.begin(), data_->stop_ids.end());
     std::sort(ids.begin(), ids.end());

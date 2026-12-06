@@ -23,6 +23,9 @@ struct ServerOptions {
     Sampling sampling{};
     ImageOptions images{};
     bool structured_outputs = true;
+    bool enable_thinking = true;
+    std::string model_path;
+    std::string build_info;
 };
 
 class ChatService {
@@ -37,6 +40,7 @@ class ChatService {
     int max_model_len() const noexcept { return max_model_len_; }
 
     Json model_card() const;
+    Json props_json() const;
     Json health_json() const;
     Json live_stats_json() const;
 
@@ -53,6 +57,9 @@ class ChatService {
     const Sampling sampling_defaults_;
     const ImageOptions image_options_;
     const bool structured_outputs_;
+    const bool enable_thinking_;
+    const std::string model_path_;
+    const std::string build_info_;
     const int64_t created_;
     text::GrammarEngine grammar_;
     Scheduler scheduler_;

@@ -106,6 +106,7 @@ struct GenerateStats {
     double ttft_s = 0.0;
     int spec_rounds = 0;
     int spec_accepted_tokens = 0;
+    std::optional<int> spec_verified_tokens;
     ReuseMode reuse = ReuseMode::none;
     FinishReason finish = FinishReason::stop;
 };

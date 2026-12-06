@@ -85,6 +85,8 @@ struct Server::Impl {
             res.set_content(k_web_ui_html.data(), k_web_ui_html.size(), "text/html; charset=utf-8");
         } else if (path == "/health") {
             send_json(res, 200, chat.health_json());
+        } else if (path == "/props") {
+            send_json(res, 200, chat.props_json());
         } else if (path == "/v1/models") {
             send_json(res, 200, Json{{"object", "list"}, {"data", Json::array({chat.model_card()})}});
         } else if (path == "/v1/models/" + chat.model_id()) {

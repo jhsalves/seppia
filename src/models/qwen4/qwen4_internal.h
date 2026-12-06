@@ -272,9 +272,7 @@ struct State {
     uint32_t* host_bitmask_pinned = nullptr;
 
     std::vector<int32_t> token_history;
-    std::vector<int32_t> ckpt_token_history;
     int cur_pos = 0;
-    int ckpt_pos = 0;
     int64_t rope_pos_delta = 0;
     int64_t ckpt_rope_pos_delta = 0;
     int last_set_m = 1;
@@ -336,7 +334,7 @@ class Qwen4Runtime final : public ModelRuntime {
     std::size_t checkpoint_bytes() const noexcept override { return state_->ckpt_bytes; }
     std::size_t full_rows_bytes(int tokens) const noexcept override;
     void save_device_checkpoint() override;
-    void restore_device_checkpoint() override;
+    void restore_device_checkpoint(std::span<const int32_t> tokens) override;
     std::vector<ConstDeviceSpan> park_read_spans(int tokens) const override;
     std::vector<DeviceSpan> park_write_spans(int tokens) override;
     const float* checkpoint_logits_dev() const noexcept override { return state_->ckpt_logits; }

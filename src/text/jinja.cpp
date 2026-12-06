@@ -59,6 +59,8 @@ JinjaTemplate::JinjaTemplate(const std::string& source) {
     impl_ = std::move(impl);
 }
 
+const std::string& JinjaTemplate::source() const noexcept { return impl_->source; }
+
 std::string JinjaTemplate::render(const nlohmann::ordered_json& input) const {
     if (!input.is_object()) throw std::invalid_argument("template context must be an object");
     try {

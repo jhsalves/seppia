@@ -168,6 +168,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
     }
 
     SpecStats stats{};
+    stats.verified_tokens = 0;
     if (max_new_tokens <= 0) {
         stats.finish = FinishReason::length;
         return stats;
@@ -242,6 +243,7 @@ SpecStats Qwen4Runtime::run_spec_decode(
         }
 
         const int round_pos = pos;
+        *stats.verified_tokens += k_draft;
 
         if (k_draft == 0) {
             const float* logits = decode_logits(anchor, round_pos);

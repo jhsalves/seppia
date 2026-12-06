@@ -15,6 +15,7 @@ struct TemplateError : std::runtime_error {
 class JinjaTemplate {
   public:
     explicit JinjaTemplate(const std::string& source);
+    const std::string& source() const noexcept;
     std::string render(const nlohmann::ordered_json& context) const;
 
   private:

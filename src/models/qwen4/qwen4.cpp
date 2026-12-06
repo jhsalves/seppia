@@ -607,12 +607,10 @@ void Qwen4Runtime::save_device_checkpoint() {
     CUDA_CHECK(cudaMemcpyAsync(state_->ckpt_logits, state_->dev_logits,
                                static_cast<std::size_t>(model_.vocab_size) * sizeof(float),
                                cudaMemcpyDeviceToDevice, stream_.get()));
-    state_->ckpt_token_history = state_->token_history;
-    state_->ckpt_pos = state_->cur_pos;
     state_->ckpt_rope_pos_delta = state_->rope_pos_delta;
 }
 
-void Qwen4Runtime::restore_device_checkpoint() {
+void Qwen4Runtime::restore_device_checkpoint(std::span<const int32_t> tokens) {
     if (state_->gdn_arena) {
         CUDA_CHECK(cudaMemcpyAsync(state_->gdn_arena.data(), state_->ckpt_gdn,
                                    state_->gdn_arena.capacity_bytes(), cudaMemcpyDeviceToDevice,
@@ -634,8 +632,8 @@ void Qwen4Runtime::restore_device_checkpoint() {
                                        static_cast<std::size_t>(f) * tail_b,
                                    tail_b, cudaMemcpyDeviceToDevice, stream_.get()));
     }
-    state_->token_history = state_->ckpt_token_history;
-    state_->cur_pos = state_->ckpt_pos;
+    state_->token_history.assign(tokens.begin(), tokens.end());
+    state_->cur_pos = static_cast<int>(tokens.size());
     state_->rope_pos_delta = state_->ckpt_rope_pos_delta;
 }
 

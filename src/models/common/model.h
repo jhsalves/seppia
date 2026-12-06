@@ -90,6 +90,7 @@ struct SpecStats {
     int generated_tokens = 0;
     int rounds = 0;
     int accepted_tokens = 0;
+    std::optional<int> verified_tokens;
     FinishReason finish = FinishReason::stop;
 };
 
@@ -145,7 +146,7 @@ class ModelRuntime {
     virtual std::size_t checkpoint_bytes() const noexcept = 0;
     virtual std::size_t full_rows_bytes(int tokens) const noexcept = 0;
     virtual void save_device_checkpoint() = 0;
-    virtual void restore_device_checkpoint() = 0;
+    virtual void restore_device_checkpoint(std::span<const int32_t> tokens) = 0;
     virtual std::vector<ConstDeviceSpan> park_read_spans(int tokens) const = 0;
     virtual std::vector<DeviceSpan> park_write_spans(int tokens) = 0;
     virtual const float* checkpoint_logits_dev() const noexcept = 0;

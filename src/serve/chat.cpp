@@ -179,6 +179,9 @@ ChatService::ChatService(Engine& engine, const text::ChatFormat& fmt, ServerOpti
           return img;
       }()),
       structured_outputs_(options.structured_outputs),
+      enable_thinking_(options.enable_thinking),
+      model_path_(options.model_path.empty() ? model_id_ : std::move(options.model_path)),
+      build_info_(options.build_info.empty() ? "seppia" : std::move(options.build_info)),
       created_(static_cast<int64_t>(std::time(nullptr))),
       grammar_(fmt),
       scheduler_(engine, fmt.stop_ids(), options.max_queue) {}
@@ -195,6 +198,47 @@ Json ChatService::model_card() const {
         {"owned_by", "seppia"},
         {"max_model_len", max_model_len_},
         {"input_modalities", image_options_.enabled ? Json::array({"text", "image"}) : Json::array({"text"})},
+    };
+}
+
+Json ChatService::props_json() const {
+    const auto& tokenizer = fmt_.tokenizer();
+    const SchedulerStats queue = scheduler_.stats();
+    Json params{
+        {"temperature", sampling_defaults_.temperature},
+        {"top_p", sampling_defaults_.top_p},
+        {"top_k", sampling_defaults_.top_k.value_or(0)},
+        {"max_tokens", -1},
+        {"n_predict", -1},
+        {"enable_thinking", enable_thinking_},
+    };
+    if (sampling_defaults_.seed) params["seed"] = *sampling_defaults_.seed;
+    return Json{
+        {"role", "model"},
+        {"model_alias", model_id_},
+        {"model_path", model_path_},
+        {"total_slots", 1},
+        {"default_generation_settings",
+         {{"id", 0},
+          {"n_ctx", max_model_len_},
+          {"speculative", engine_.live_stats().drafter != draft::Kind::none},
+          {"is_processing", queue.running},
+          {"params", std::move(params)}}},
+        {"modalities", {{"vision", image_options_.enabled}, {"audio", false}, {"video", false}}},
+        {"chat_template", fmt_.template_source()},
+        {"chat_template_caps", Json::object()},
+        {"bos_token", tokenizer.bos_token_id()
+             ? tokenizer.token_bytes(*tokenizer.bos_token_id()) : std::string{}},
+        {"eos_token", tokenizer.eos_token_id()
+             ? tokenizer.token_bytes(*tokenizer.eos_token_id()) : std::string{}},
+        {"build_info", build_info_},
+        {"endpoint_props", false},
+        {"endpoint_slots", false},
+        {"endpoint_metrics", false},
+        {"is_sleeping", false},
+        {"cors_proxy_enabled", false},
+        {"ui_agent", false},
+        {"ui_settings", Json::object()},
     };
 }
 
@@ -234,7 +278,7 @@ void ChatService::handle_completions(const httplib::Request& req, httplib::Respo
         }
         if (!body.is_object()) throw BadRequest("request body must be a JSON object");
         parsed = parse_request(body, fmt_, max_model_len_, sampling_defaults_, image_options_,
-                               structured_outputs_);
+                               structured_outputs_, enable_thinking_);
         if (parsed.response_format.is_constrained()) {
             parsed.sampling.constraint =
                 grammar_.create_constraint(parsed.response_format, parsed.prefill_ids);

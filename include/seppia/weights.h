@@ -55,7 +55,7 @@ enum class DenseFormat : uint8_t {
     mxfp4,
 };
 
-inline constexpr auto k_dense_names = std::to_array<std::pair<std::string_view, DenseFormat>>({
+inline constexpr std::array<std::pair<std::string_view, DenseFormat>, 13> k_dense_names = {{
     {"bf16", DenseFormat::bf16},
     {"fp8", DenseFormat::fp8},
     {"int8", DenseFormat::int8},
@@ -69,7 +69,7 @@ inline constexpr auto k_dense_names = std::to_array<std::pair<std::string_view, 
     {"iq4_nl", DenseFormat::iq4_nl},
     {"iq4_xs", DenseFormat::iq4_xs},
     {"mxfp4", DenseFormat::mxfp4},
-});
+}};
 
 enum class ExpertFormat : uint8_t {
     nvfp4,
@@ -88,7 +88,7 @@ enum class ExpertFormat : uint8_t {
     mxfp4,
 };
 
-inline constexpr auto k_expert_names = std::to_array<std::pair<std::string_view, ExpertFormat>>({
+inline constexpr std::array<std::pair<std::string_view, ExpertFormat>, 14> k_expert_names = {{
     {"nvfp4", ExpertFormat::nvfp4},
     {"mxfp8", ExpertFormat::mxfp8},
     {"bf16", ExpertFormat::bf16},
@@ -103,7 +103,7 @@ inline constexpr auto k_expert_names = std::to_array<std::pair<std::string_view,
     {"iq4_nl", ExpertFormat::iq4_nl},
     {"iq4_xs", ExpertFormat::iq4_xs},
     {"mxfp4", ExpertFormat::mxfp4},
-});
+}};
 
 enum class GateUpLayout : uint8_t {
     interleaved,

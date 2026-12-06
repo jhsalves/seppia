@@ -230,6 +230,7 @@ class ChatFormat {
     GrammarSpec grammar_spec() const;
     std::string decode(std::span<const int32_t> ids) const;
     const Tokenizer& tokenizer() const;
+    const std::string& template_source() const noexcept;
 
   private:
     explicit ChatFormat(std::shared_ptr<const detail::FormatData> data) : data_(std::move(data)) {}

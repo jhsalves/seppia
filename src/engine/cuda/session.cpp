@@ -160,7 +160,7 @@ Session::PrefillOutcome Session::prepare_and_prefill(const Prompt& prompt, Cance
                 if (drafter_ != nullptr) {
                     drafter_->adopt_checkpoint(meta->entry.drafter_context, runtime_.stream());
                 }
-                runtime_.restore_device_checkpoint();
+                runtime_.restore_device_checkpoint(meta->entry.tokens);
                 if (drafter_ != nullptr) drafter_->restore_checkpoint(runtime_.stream());
                 checkpoint_ids_ = meta->entry.tokens;
                 tokens_in_state_ = checkpoint_ids_;
@@ -182,7 +182,7 @@ Session::PrefillOutcome Session::prepare_and_prefill(const Prompt& prompt, Cance
         start = static_cast<int>(tokens_in_state_.size());
         reuse = ReuseMode::extend;
     } else if (can_checkpoint) {
-        runtime_.restore_device_checkpoint();
+        runtime_.restore_device_checkpoint(checkpoint_ids_);
         if (drafter_ != nullptr) drafter_->restore_checkpoint(runtime_.stream());
         tokens_in_state_ = checkpoint_ids_;
         drafter_in_step_ = true;

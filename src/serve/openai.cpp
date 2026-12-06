@@ -309,7 +309,7 @@ text::ResponseFormat parse_response_format(const Json& body, bool structured_out
 
 ChatRequest parse_request(const Json& body, const text::ChatFormat& fmt, int max_model_len,
                           const Sampling& defaults, const ImageOptions& image_options,
-                          bool structured_outputs) {
+                          bool structured_outputs, bool default_enable_thinking) {
     if (parse_int_field(body, "n", Bound{1, "1"}, Bound{1, "1"}).value_or(1) != 1) {
         throw BadRequest("only n=1 is supported", "n");
     }
@@ -328,7 +328,7 @@ ChatRequest parse_request(const Json& body, const text::ChatFormat& fmt, int max
 
     const Json* et = find_non_null(kwargs, "enable_thinking");
     if (!et) et = find_non_null(body, "enable_thinking");
-    bool enable_thinking = true;
+    bool enable_thinking = default_enable_thinking;
     if (et) {
         if (!et->is_boolean()) {
             throw BadRequest("'enable_thinking' must be a boolean", "enable_thinking");
@@ -384,7 +384,11 @@ ChatRequest parse_request(const Json& body, const text::ChatFormat& fmt, int max
     }
 
     std::optional<int64_t> max_tokens = parse_int_field(body, "max_completion_tokens", Bound{1, "1"});
-    if (!max_tokens) max_tokens = parse_int_field(body, "max_tokens", Bound{1, "1"});
+    if (!max_tokens) {
+        max_tokens = parse_int_field(body, "max_tokens", Bound{-1, "-1"});
+        if (max_tokens == -1) max_tokens.reset();
+        else if (max_tokens == 0) throw BadRequest("'max_tokens' must be -1 or positive", "max_tokens");
+    }
 
     req.sampling.temperature = static_cast<float>(
         parse_float_field(body, "temperature", Bound{0.0, "0.0"}, Bound{2.0, "2.0"})
@@ -592,6 +596,10 @@ Json stats_json(const LiveStats& s, const SchedulerStats& q) {
           {"decode_tok_s", decode_tok_s},
           {"spec_rounds", lr.spec_rounds},
           {"spec_accepted_tokens", lr.spec_accepted_tokens},
+          {"spec_verified_tokens", opt_json(lr.spec_verified_tokens)},
+          {"spec_acceptance_rate", lr.spec_verified_tokens.value_or(0) > 0
+               ? Json(static_cast<double>(lr.spec_accepted_tokens) / *lr.spec_verified_tokens)
+               : Json()},
           {"spec_tokens_per_round", spec_tpr},
           {"reuse", std::string(name_of(lr.reuse))},
           {"finish", std::string(name_of(lr.finish))}}},

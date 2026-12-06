@@ -122,6 +122,12 @@ void test_http_endpoints_and_completions() {
     serve::ServerOptions opts;
     opts.max_queue = 2;
     opts.model_id = "Swift-Inkling-2-Mini";
+    opts.model_path = "models/test.gguf";
+    opts.build_info = "seppia test";
+    opts.sampling.temperature = 0.25f;
+    opts.sampling.top_p = 0.875f;
+    opts.sampling.top_k = 37;
+    opts.sampling.seed = 17;
     serve::Server server(engine, fmt, opts);
     SEPPIA_TEST_CHECK(server.bind("127.0.0.1", 0));
     SEPPIA_TEST_CHECK(server.port() > 0);
@@ -152,6 +158,32 @@ void test_http_endpoints_and_completions() {
         SEPPIA_TEST_EQ(j.at("status").get<std::string>(), std::string("ok"));
         SEPPIA_TEST_EQ(j.at("model").get<std::string>(), std::string("Swift-Inkling-2-Mini"));
         SEPPIA_TEST_EQ(j.at("max_queue").get<int>(), 2);
+    }
+
+    {
+        const auto res = cli.Get("/props?autoload=false");
+        SEPPIA_TEST_CHECK(res != nullptr);
+        SEPPIA_TEST_EQ(res->status, 200);
+        const Json j = Json::parse(res->body);
+        SEPPIA_TEST_EQ(j.at("role").get<std::string>(), "model");
+        SEPPIA_TEST_EQ(j.at("model_alias").get<std::string>(), opts.model_id);
+        SEPPIA_TEST_EQ(j.at("model_path").get<std::string>(), opts.model_path);
+        SEPPIA_TEST_EQ(j.at("build_info").get<std::string>(), opts.build_info);
+        SEPPIA_TEST_EQ(j.at("total_slots").get<int>(), 1);
+        SEPPIA_TEST_CHECK(!j.at("modalities").at("vision").get<bool>());
+        SEPPIA_TEST_CHECK(!j.at("endpoint_props").get<bool>());
+        SEPPIA_TEST_EQ(j.at("chat_template").get<std::string>(), fmt.template_source());
+        const Json& settings = j.at("default_generation_settings");
+        SEPPIA_TEST_EQ(settings.at("n_ctx").get<int>(), 32768);
+        SEPPIA_TEST_CHECK(settings.at("speculative").get<bool>());
+        SEPPIA_TEST_CHECK(!settings.at("is_processing").get<bool>());
+        const Json& params = settings.at("params");
+        SEPPIA_TEST_EQ(params.at("temperature").get<float>(), opts.sampling.temperature);
+        SEPPIA_TEST_EQ(params.at("top_p").get<float>(), opts.sampling.top_p);
+        SEPPIA_TEST_EQ(params.at("top_k").get<int>(), 37);
+        SEPPIA_TEST_EQ(params.at("seed").get<int>(), 17);
+        SEPPIA_TEST_EQ(params.at("max_tokens").get<int>(), -1);
+        SEPPIA_TEST_CHECK(params.at("enable_thinking").get<bool>());
     }
 
     {
@@ -776,6 +808,47 @@ void test_response_format_parsing_and_toggle() {
     server.stop();
 }
 
+void test_spec_acceptance_stats() {
+    LiveStats stats{};
+    auto last = [&] { return serve::stats_json(stats, {}).at("last_request"); };
+    SEPPIA_TEST_CHECK(last().at("spec_verified_tokens").is_null());
+    SEPPIA_TEST_CHECK(last().at("spec_acceptance_rate").is_null());
+    stats.last_request.spec_verified_tokens = 0;
+    SEPPIA_TEST_CHECK(last().at("spec_acceptance_rate").is_null());
+    stats.last_request.spec_verified_tokens = 12;
+    stats.last_request.spec_accepted_tokens = 9;
+    SEPPIA_TEST_EQ(last().at("spec_verified_tokens").get<int>(), 12);
+    SEPPIA_TEST_EQ(last().at("spec_acceptance_rate").get<double>(), 0.75);
+}
+
+void test_thinking_default() {
+    const auto fmt = make_test_chat_format();
+    Json body{{"messages", Json::array({{{"role", "user"}, {"content", "hi"}}})}};
+    const auto disabled = serve::parse_request(body, fmt, 4096, {}, {}, true, false);
+    const auto enabled = serve::parse_request(body, fmt, 4096, {}, {}, true, true);
+    SEPPIA_TEST_CHECK(disabled.prompt_ids != enabled.prompt_ids);
+    body["enable_thinking"] = false;
+    SEPPIA_TEST_EQ(serve::parse_request(body, fmt, 4096).prompt_ids, disabled.prompt_ids);
+    body["enable_thinking"] = true;
+    SEPPIA_TEST_EQ(serve::parse_request(body, fmt, 4096, {}, {}, true, false).prompt_ids,
+                   enabled.prompt_ids);
+}
+
+void test_unlimited_max_tokens() {
+    const auto fmt = make_test_chat_format();
+    Json body{{"messages", Json::array({{{"role", "user"}, {"content", "hi"}}})}};
+    const int expected = serve::parse_request(body, fmt, 4096).max_new_tokens;
+    body["max_tokens"] = -1;
+    SEPPIA_TEST_EQ(serve::parse_request(body, fmt, 4096).max_new_tokens, expected);
+    body["max_completion_tokens"] = 16;
+    SEPPIA_TEST_EQ(serve::parse_request(body, fmt, 4096).max_new_tokens, 16);
+    body.erase("max_completion_tokens");
+    body["max_tokens"] = 0;
+    SEPPIA_TEST_THROWS(serve::parse_request(body, fmt, 4096), serve::BadRequest);
+    body["max_tokens"] = -2;
+    SEPPIA_TEST_THROWS(serve::parse_request(body, fmt, 4096), serve::BadRequest);
+}
+
 }  // namespace
 
 int main() {
@@ -787,5 +860,8 @@ int main() {
         test_qwen_tool_calls_http();
         test_inkling_tool_calls_http();
         test_response_format_parsing_and_toggle();
+        test_spec_acceptance_stats();
+        test_thinking_default();
+        test_unlimited_max_tokens();
     });
 }

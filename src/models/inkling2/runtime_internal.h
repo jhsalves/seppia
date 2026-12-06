@@ -164,7 +164,7 @@ class Inkling2Runtime final : public ModelRuntime {
     std::size_t checkpoint_bytes() const noexcept override;
     std::size_t full_rows_bytes(int tokens) const noexcept override;
     void save_device_checkpoint() override;
-    void restore_device_checkpoint() override;
+    void restore_device_checkpoint(std::span<const int32_t> tokens) override;
     std::vector<ConstDeviceSpan> park_read_spans(int tokens) const override;
     std::vector<DeviceSpan> park_write_spans(int tokens) override;
     const float* checkpoint_logits_dev() const noexcept override;
