@@ -149,9 +149,9 @@ class DiskStore final : public Store {
     Kind kind() const noexcept override { return Kind::disk; }
 
     std::optional<PrefixMatch> find_prefix(std::span<const int32_t> prompt,
-                                           int min_tokens) const override {
+                                           int min_tokens, bool allow_equal) const override {
         std::lock_guard lock(mu_);
-        return find_longest_prefix(slots_, prompt, min_tokens, Location::disk);
+        return find_longest_prefix(slots_, prompt, min_tokens, Location::disk, allow_equal);
     }
 
     std::shared_ptr<const Meta> meta(uint64_t id) const override {

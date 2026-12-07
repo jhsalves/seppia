@@ -42,7 +42,7 @@ class Slab {
     std::optional<SlabEvicted> evict_lru();
     std::vector<SlabEvicted> clear();
 
-    std::optional<PrefixMatch> find_prefix(std::span<const int32_t> prompt, int min_tokens) const;
+    std::optional<PrefixMatch> find_prefix(std::span<const int32_t> prompt, int min_tokens, bool allow_equal = false) const;
     std::optional<SlabAllocation> lookup(uint64_t id) const;
     std::shared_ptr<const Meta> meta(uint64_t id) const;
     void touch(uint64_t id);

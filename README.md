@@ -404,3 +404,17 @@ Docs: [Architecture Design](DESIGN.md) · [Module Map](docs/MODULES.md) · [Seal
 | Vendored C/C++ | [stb_image](https://github.com/nothings/stb) · [cpp-httplib](https://github.com/yhirose/cpp-httplib) · [nlohmann/json](https://github.com/nlohmann/json) · [spdlog](https://github.com/gabime/spdlog) · [utf8proc](https://github.com/JuliaStrings/utf8proc) · [libwebp](https://github.com/webmproject/libwebp) · [XGrammar](https://github.com/mlc-ai/xgrammar) | Zero-external-dependency HTTP, JSON, logging, UTF-8, image decoding, and structured outputs |
 
 Built by Sfumato AI at [sfumato-ai/seppia](https://github.com/sfumato-ai/seppia).
+
+## Qwen4 parallel profile
+
+The default `serve` profile remains single-stream and supports the existing long-context/speculative configuration. On one GPU, select either the agentic profile or the parallel text-only profile. Model weights and PLE mappings are shared across slots; each slot owns its SealKV, QSA, GDN and PLE history.
+
+```bash
+seppia serve /path/to/Qwen4-GGUF --serve-mode parallel --parallel-slots 8 \
+  --ctx 32768 --quant kv=seal2 --drafter none --embed-host on \
+  --no-vision --moe-host-mb off --temperature 0 --no-thinking
+```
+
+`--parallel-slots` accepts 1–8. The runtime reports the admitted capacity in `/health` and `/props`, and may reduce capacity to retain VRAM headroom rather than offload experts. `/v1/stats` exposes cumulative batch decode rows, decode time, prefill tokens and peak batch width. Each slot's context includes both prompt and output. Parallel mode currently does not support speculative drafters or vision. The agentic profile is unchanged: `--serve-mode agentic --ctx 524288 --quant kv=seal2 --drafter hybrid`.
+
+Measure scaling and slot isolation on an idle parallel server with `python3 scripts/benchmark_parallel.py --url http://127.0.0.1:8003 --out /tmp/parallel.json`.

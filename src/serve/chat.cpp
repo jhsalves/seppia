@@ -217,7 +217,7 @@ Json ChatService::props_json() const {
         {"role", "model"},
         {"model_alias", model_id_},
         {"model_path", model_path_},
-        {"total_slots", 1},
+        {"total_slots", engine_.parallel_slots()},
         {"default_generation_settings",
          {{"id", 0},
           {"n_ctx", max_model_len_},
@@ -249,6 +249,8 @@ Json ChatService::health_json() const {
         {"model", model_id_},
         {"waiting", st.waiting},
         {"running", st.running},
+        {"active", st.active},
+        {"slots", st.slots},
         {"max_queue", st.max_queue},
     };
 }

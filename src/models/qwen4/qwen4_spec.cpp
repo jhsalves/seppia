@@ -1,6 +1,7 @@
 #include "models/qwen4/qwen4_internal.h"
 
 #include "core/cuda/check.h"
+#include "core/host/perf.h"
 #include "core/host/check.h"
 #include "models/common/spec_helpers.h"
 #include "models/qwen4/qwen4_kernels.h"
@@ -38,6 +39,63 @@ int32_t sample_token_host(State& st, int vocab_size, Stream stream, const nn::Sa
 
 }
 
+int32_t Qwen4Runtime::sample_row(const float* logits, const Sampling& sampling, int step) {
+    if (static_cast<std::size_t>(step) < sampling.forced.size()) return sampling.forced[step];
+    const nn::Sampler sampler{to_sampling_params(sampling)};
+    kernels::head::SamplerRng rng{sampling.seed.value_or(1337ULL), static_cast<uint64_t>(step)};
+    const kernels::head::Workspace hws{state_->head_scratch, state_->head_scratch_bytes,
+                                       state_->head_counters, state_->head_counter_bytes};
+    return sample_token_host(*state_, model_.vocab_size, stream_.get(), sampler, rng, hws,
+                             logits, sampling.constraint.get());
+}
+
+void Qwen4Runtime::sample_rows(const float* logits, std::span<const Sampling* const> sampling,
+                                 std::span<const int> steps, std::span<int32_t> tokens) {
+    const int rows = static_cast<int>(sampling.size());
+    SEPPIA_CHECK(rows > 0 && rows <= k_max_decode_m && steps.size() == sampling.size() &&
+                 tokens.size() == sampling.size(), "qwen4: invalid sampler batch");
+    const int vocab = model_.vocab_size;
+    if (std::any_of(sampling.begin(), sampling.end(), [](const Sampling* s) {
+            return s->temperature > 0.0f;
+        })) {
+        perf::state().note("parallel_sample", "non-greedy rows sampled individually");
+        for (int i = 0; i < rows; ++i) {
+            tokens[i] = sample_row(logits + static_cast<std::size_t>(i) * vocab, *sampling[i], steps[i]);
+        }
+        return;
+    }
+    const BitmaskBuf bm = bitmask_buf(*state_);
+    bool masked = false;
+    for (int i = 0; i < rows; ++i) {
+        uint32_t* dst = bm.host_words + static_cast<std::size_t>(i) * bm.stride_words;
+        TokenConstraint* constraint = sampling[i]->constraint.get();
+        if (constraint && constraint->is_active() && constraint->fill_bitmask(dst, bm.words)) {
+            masked = true;
+        } else {
+            std::fill_n(dst, bm.stride_words, uint32_t{0xffffffffu});
+        }
+    }
+    if (masked) {
+        CUDA_CHECK(cudaMemcpyAsync(bm.dev_words, bm.host_words,
+            static_cast<std::size_t>(rows) * bm.stride_words * sizeof(uint32_t),
+            cudaMemcpyHostToDevice, stream_.get()));
+        kernels::head::apply_bitmask(const_cast<float*>(logits), bm.dev_words, rows, vocab,
+                                        vocab, bm.stride_words, stream_.get());
+    }
+    nn::Ctx c = nn::Ctx::over(state_->decode_scratch.data(), state_->decode_scratch.capacity_bytes(), stream_.get());
+    const kernels::head::Workspace hws{state_->head_scratch, state_->head_scratch_bytes,
+                                       state_->head_counters, state_->head_counter_bytes};
+    nn::Sampler sampler{};
+    sampler.argmax(c, {logits, rows, vocab}, state_->dev_argmax, vocab, hws);
+    CUDA_CHECK(cudaMemcpyAsync(state_->host_out_token_pinned, state_->dev_argmax,
+        static_cast<std::size_t>(rows) * sizeof(int32_t), cudaMemcpyDeviceToHost, stream_.get()));
+    cuda::sync_download(stream_.get());
+    for (int i = 0; i < rows; ++i) {
+        tokens[i] = static_cast<std::size_t>(steps[i]) < sampling[i]->forced.size()
+            ? sampling[i]->forced[steps[i]] : state_->host_out_token_pinned[i];
+    }
+}
+
 void Qwen4Runtime::set_inputs(std::span<const int32_t> tokens, int position) {
     const int m = static_cast<int>(tokens.size());
     SEPPIA_CHECK(m >= 1 && m <= k_max_decode_m, "qwen4::set_inputs: invalid width");
@@ -49,9 +107,9 @@ void Qwen4Runtime::set_inputs(std::span<const int32_t> tokens, int position) {
         state_->host_tokens_pinned[i] = tokens[static_cast<std::size_t>(i)];
     }
     state_->host_pos_pinned[0] = static_cast<int64_t>(position);
-    state_->host_pos_pinned[1] = static_cast<int64_t>(position) + state_->rope_pos_delta;
+    state_->host_pos_pinned[1] = static_cast<int64_t>(position) + state_->seq->rope_pos_delta;
     state_->last_set_m = m;
-    state_->cur_pos = position;
+    state_->seq->cur_pos = position;
 
     CUDA_CHECK(cudaMemcpyAsync(state_->dev_tokens, state_->host_tokens_pinned,
                                static_cast<std::size_t>(m) * sizeof(int32_t),
@@ -75,14 +133,14 @@ void Qwen4Runtime::run_greedy_step1() {
 }
 
 const float* Qwen4Runtime::decode_logits(int32_t token, int position) {
-    if (position < static_cast<int>(state_->token_history.size())) {
-        state_->token_history.resize(static_cast<std::size_t>(position));
+    if (position < static_cast<int>(state_->seq->token_history.size())) {
+        state_->seq->token_history.resize(static_cast<std::size_t>(position));
     }
     const std::array<int32_t, 1> tok{token};
     set_inputs(tok, position);
     const float* logits = run_step(1);
-    state_->token_history.push_back(token);
-    state_->cur_pos = position + 1;
+    state_->seq->token_history.push_back(token);
+    state_->seq->cur_pos = position + 1;
     return logits;
 }
 
@@ -340,10 +398,10 @@ SpecStats Qwen4Runtime::run_spec_decode(
             rollback_recurrent_to(keep_acc);
         }
         for (int i = 0; i <= keep_acc; ++i) {
-            state_->token_history.push_back(batch_tokens[static_cast<std::size_t>(i)]);
+            state_->seq->token_history.push_back(batch_tokens[static_cast<std::size_t>(i)]);
         }
         pos = round_pos + keep_acc + 1;
-        state_->cur_pos = pos;
+        state_->seq->cur_pos = pos;
 
         if (terminal) {
             drafter.finish_round(

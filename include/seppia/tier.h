@@ -84,7 +84,7 @@ class Store {
 
     virtual Kind kind() const noexcept = 0;
     virtual std::optional<PrefixMatch> find_prefix(std::span<const int32_t> prompt,
-                                                   int min_tokens) const = 0;
+                                                   int min_tokens, bool allow_equal = false) const = 0;
     virtual std::shared_ptr<const Meta> meta(uint64_t id) const = 0;
 
     virtual std::optional<uint64_t> park(Entry entry, std::span<const ConstDeviceSpan> src,

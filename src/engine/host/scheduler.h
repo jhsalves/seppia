@@ -53,7 +53,7 @@ class Job {
     friend class Scheduler;
 
     void mark_started();
-    void push(const std::vector<int32_t>& tokens);
+    void push(std::span<const int32_t> tokens);
     void fail(std::string message);
     void finish();
 
@@ -70,6 +70,8 @@ struct SchedulerStats {
     int waiting = 0;
     bool running = false;
     int max_queue = 0;
+    int active = 0;
+    int slots = 1;
 };
 
 class Scheduler {
@@ -88,6 +90,8 @@ class Scheduler {
   private:
     void worker_loop();
     void run_job(Job& job);
+    void parallel_loop();
+    void release_slot(int slot, const std::shared_ptr<Job>& job, const ParallelStep& result);
 
     Engine& engine_;
     const std::vector<int32_t> stop_list_;
@@ -97,6 +101,7 @@ class Scheduler {
     std::condition_variable cv_;
     std::deque<std::shared_ptr<Job>> waiting_;
     std::shared_ptr<Job> active_;
+    std::vector<std::shared_ptr<Job>> slots_;
     bool closed_ = false;
     std::thread worker_;
 };

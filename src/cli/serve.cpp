@@ -97,6 +97,8 @@ int serve(int argc, char** argv) {
     std::string structured_outputs_opt = "on";
     int port = 8003;
     int max_queue = 4;
+    std::string serve_mode = "agentic";
+    int parallel_slots = 8;
     int max_model_len = 0;
     int image_max_tokens = 4096;
     int max_images = 16;
@@ -110,6 +112,8 @@ int serve(int argc, char** argv) {
     ArgParser ap("seppia serve", "OpenAI-compatible HTTP/SSE server and offline seppia chat UI.");
     add_engine_flags(ap, ef);
     ap.section("serve options");
+    ap.option("--serve-mode", "agentic|parallel", "single long context or simultaneous short contexts", &serve_mode);
+    ap.option("--parallel-slots", "N", "parallel profile capacity (1-8, default: 8)", &parallel_slots);
     ap.option("--host", "ADDR", "address to bind (default: 127.0.0.1)", &host);
     ap.option("--port", "PORT", "port to listen on (default: 8003)", &port);
     ap.advanced_option("--max-queue", "N", "waiting requests allowed behind active job (default: 4)", &max_queue);
@@ -171,7 +175,32 @@ int serve(int argc, char** argv) {
 #endif
 
     try {
-        const Options options = build_engine_options(ap, ef);
+        Options options = build_engine_options(ap, ef);
+        if (serve_mode == "parallel") {
+            if (parallel_slots < 1 || parallel_slots > 8) {
+                throw std::invalid_argument("--parallel-slots must be in [1,8]");
+            }
+            if (options.overrides.ctx && (options.overrides.ctx->mode != gpu::CtxMode::fixed ||
+                                         options.overrides.ctx->tokens > 32768)) {
+                throw std::invalid_argument("parallel mode requires fixed context <= 32768");
+            }
+            if (options.overrides.drafter && *options.overrides.drafter != draft::Kind::none) {
+                throw std::invalid_argument("parallel mode currently requires --drafter none");
+            }
+            if (options.overrides.kv && *options.overrides.kv != kv::Format::seal2) {
+                throw std::invalid_argument("parallel mode requires SealKV 2-bit");
+            }
+            options.parallel_mode = true;
+            options.parallel_slots = parallel_slots;
+            if (!options.overrides.ctx) options.overrides.ctx = gpu::CtxLimit{gpu::CtxMode::fixed, 32768};
+            options.overrides.kv = kv::Format::seal2;
+            options.overrides.drafter = draft::Kind::none;
+            options.overrides.has_vision = false;
+            options.overrides.is_embed_host = true;
+            options.moe_host_bytes = 0;
+        } else if (serve_mode != "agentic" || ap.given("--parallel-slots")) {
+            throw std::invalid_argument("invalid serve mode or --parallel-slots without parallel mode");
+        }
         if (options.model_path.empty()) {
             std::cerr << ap.usage() << "seppia serve: error: MODEL path is required\n";
             return 2;

@@ -70,6 +70,7 @@ void test_round_trip_and_prefix() {
 
     const std::vector<int32_t> exact = {10, 20, 30};
     SEPPIA_TEST_CHECK(!store->find_prefix(exact, 2).has_value());
+    SEPPIA_TEST_CHECK(store->find_prefix(exact, 2, true).has_value());
 
     const std::vector<int32_t> ext = {10, 20, 30, 40};
     const auto hit = store->find_prefix(ext, 2);

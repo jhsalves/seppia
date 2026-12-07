@@ -148,14 +148,13 @@ struct GraphKey {
     bool operator==(const GraphKey&) const noexcept = default;
 };
 
-struct State {
-    kv::Format kv_fmt = kv::Format::fp8;
-    int max_ctx = 0;
-    int max_qsa_blocks = 0;
-    int num_full = 0;
-    int num_gdn = 0;
-    bool has_ple = false;
+struct BatchGraphKey {
+    uint32_t slots = 0;
+    uint32_t sparse = 0;
+    bool operator==(const BatchGraphKey&) const noexcept = default;
+};
 
+struct Sequence {
     cuda::Arena kv_arena;
     void* kv_k[kv::k_max_full_visits]{};
     void* kv_v[kv::k_max_full_visits]{};
@@ -176,6 +175,35 @@ struct State {
     cuda::Arena ple_state_arena;
     float* ple_conv = nullptr;
 
+    cuda::Arena checkpoint_arena;
+    void* ckpt_gdn = nullptr;
+    void* ckpt_ple = nullptr;
+    void* ckpt_qsa_tail = nullptr;
+    void* ckpt_k_win = nullptr;
+    void* ckpt_v_win = nullptr;
+    float* ckpt_logits = nullptr;
+    std::size_t ckpt_bytes = 0;
+
+    std::vector<int32_t> token_history;
+    int cur_pos = 0;
+    int64_t rope_pos_delta = 0;
+    int64_t ckpt_rope_pos_delta = 0;
+};
+
+struct State {
+    std::vector<std::unique_ptr<Sequence>> sequences;
+    Sequence* seq = nullptr;
+    std::array<int, k_max_decode_m> batch_slots{};
+    int batch_count = 0;
+    uint32_t batch_sparse = 0;
+
+    kv::Format kv_fmt = kv::Format::fp8;
+    int max_ctx = 0;
+    int max_qsa_blocks = 0;
+    int num_full = 0;
+    int num_gdn = 0;
+    bool has_ple = false;
+
     cuda::Arena snap_arena;
     std::vector<float*> gdn_conv_snap;
     std::vector<__half*> gdn_rec_snap;
@@ -183,13 +211,6 @@ struct State {
     kernels_q4::RollbackRegion* dev_rollback_regions = nullptr;
     int rollback_regions_count = 0;
     int rollback_total_ctas = 0;
-
-    cuda::Arena checkpoint_arena;
-    void* ckpt_gdn = nullptr;
-    void* ckpt_ple = nullptr;
-    void* ckpt_qsa_tail = nullptr;
-    float* ckpt_logits = nullptr;
-    std::size_t ckpt_bytes = 0;
 
     cuda::Arena fixed_io_arena;
     int32_t* dev_tokens = nullptr;
@@ -271,10 +292,6 @@ struct State {
     int32_t* host_draft_tokens_pinned = nullptr;
     uint32_t* host_bitmask_pinned = nullptr;
 
-    std::vector<int32_t> token_history;
-    int cur_pos = 0;
-    int64_t rope_pos_delta = 0;
-    int64_t ckpt_rope_pos_delta = 0;
     int last_set_m = 1;
     std::array<int32_t, k_max_decode_m> last_set_tokens{};
 };
@@ -313,6 +330,12 @@ class Qwen4Runtime final : public ModelRuntime {
     void bind_drafter(draft::Drafter* drafter) override;
     void finalize_ctx_and_graphs(int fitted_ctx_tokens) override;
     void reset_state() override;
+    int parallel_slots() const noexcept override { return static_cast<int>(state_->sequences.size()); }
+    void select_slot(int slot) override;
+    const float* decode_rows(std::span<const DecodeRow> rows) override;
+    int32_t sample_row(const float* logits, const Sampling& sampling, int step) override;
+    void sample_rows(const float* logits, std::span<const Sampling* const> sampling,
+                     std::span<const int> steps, std::span<int32_t> tokens) override;
 
     void set_inputs(std::span<const int32_t> tokens, int position) override;
     const float* run_step(int m) override;
@@ -331,13 +354,13 @@ class Qwen4Runtime final : public ModelRuntime {
                               const std::function<bool(std::span<const int32_t>)>& on_tokens,
                               CancelToken cancel) override;
 
-    std::size_t checkpoint_bytes() const noexcept override { return state_->ckpt_bytes; }
+    std::size_t checkpoint_bytes() const noexcept override { return state_->seq->ckpt_bytes; }
     std::size_t full_rows_bytes(int tokens) const noexcept override;
     void save_device_checkpoint() override;
     void restore_device_checkpoint(std::span<const int32_t> tokens) override;
     std::vector<ConstDeviceSpan> park_read_spans(int tokens) const override;
     std::vector<DeviceSpan> park_write_spans(int tokens) override;
-    const float* checkpoint_logits_dev() const noexcept override { return state_->ckpt_logits; }
+    const float* checkpoint_logits_dev() const noexcept override { return state_->seq->ckpt_logits; }
 
     void copy_logits_to_host(const float* logits_dev, std::span<float> out_host) const override;
 
@@ -378,8 +401,11 @@ class Qwen4Runtime final : public ModelRuntime {
     bool next_layer_wants_hc_q8(int layer_idx, int end_layer, bool fuse_head_norm,
                                 int tokens) const noexcept;
 
+    void allocate_sequence(int ctx_tokens);
     void allocate_state(int ctx_tokens);
     void allocate_scratch();
+    void upload_ple_rows();
+    void stage_batch_ple(std::span<const DecodeRow> rows);
     void stage_ple_async(std::span<const int32_t> tokens, std::span<const int32_t> prev_tokens);
     void pretouch_ple_async(std::span<const int32_t> tokens,
                             std::span<const int32_t> prev_tokens);
@@ -416,7 +442,10 @@ class Qwen4Runtime final : public ModelRuntime {
                           bool sparse_qsa = true) const;
     const float* run_decode_impl(int m, bool allow_graph, bool record_snapshots);
     void rollback_recurrent_to(int accepted_idx);
-    void seal_step_all_layers(int m) const;
+    void seal_step_all_layers(int m, const int64_t* positions = nullptr) const;
+    Sequence& batch_sequence(int row) const noexcept {
+        return *state_->sequences[static_cast<std::size_t>(state_->batch_slots[static_cast<std::size_t>(row)])];
+    }
 
     RuntimeConfig cfg_{};
     ModelConfig model_{};
@@ -430,6 +459,7 @@ class Qwen4Runtime final : public ModelRuntime {
     int num_taps_ = 0;
     bool wants_raw_hc_ = false;
     model::GraphCache<GraphKey, std::monostate, 32> graphs_;
+    model::GraphCache<BatchGraphKey, std::monostate, 16> batch_graphs_;
     std::vector<int> verify_widths_;
     bool graphs_enabled_ = true;
 };

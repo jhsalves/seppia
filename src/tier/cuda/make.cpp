@@ -26,8 +26,8 @@ class CudaDisk final : public Store {
     Kind kind() const noexcept override { return inner_->kind(); }
 
     std::optional<PrefixMatch> find_prefix(std::span<const int32_t> prompt,
-                                           int min_tokens) const override {
-        return inner_->find_prefix(prompt, min_tokens);
+                                           int min_tokens, bool allow_equal) const override {
+        return inner_->find_prefix(prompt, min_tokens, allow_equal);
     }
 
     std::shared_ptr<const Meta> meta(uint64_t id) const override { return inner_->meta(id); }

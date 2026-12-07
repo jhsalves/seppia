@@ -17,6 +17,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -143,6 +144,20 @@ struct LiveStats {
     bool has_vision = false;
     tier::Stats parking{};
     GenerateStats last_request{};
+    bool parallel_mode = false;
+    int parallel_slots = 1;
+    int peak_batch = 0;
+    uint64_t batch_rounds = 0;
+    uint64_t batch_rows = 0;
+    double batch_decode_s = 0.0;
+    uint64_t parallel_prefill_tokens = 0;
+    double parallel_prefill_s = 0.0;
+};
+
+struct ParallelStep {
+    std::optional<int32_t> token;
+    bool done = false;
+    GenerateStats stats{};
 };
 
 struct Options {
@@ -150,6 +165,8 @@ struct Options {
     std::optional<std::filesystem::path> vision_path;
     std::optional<std::filesystem::path> ple_path;
     int device_index = 0;
+    int parallel_slots = 1;
+    bool parallel_mode = false;
     bool use_cuda_graphs = true;
     bool use_pruned_unembed = true;
     std::size_t vram_budget_bytes = 0;
@@ -171,6 +188,16 @@ class Engine {
     virtual bool has_vision() const noexcept = 0;
     virtual int vision_tile_px() const noexcept { return 40; }
     virtual LiveStats live_stats() const = 0;
+    virtual int parallel_slots() const noexcept { return 1; }
+    virtual bool parallel_mode() const noexcept { return false; }
+    virtual ParallelStep parallel_start(int, const Prompt&, int, const Sampling&,
+                                        std::span<const int32_t>, CancelToken, int = 0) {
+        throw std::logic_error("parallel mode not supported");
+    }
+    virtual void parallel_step(std::span<const int>, std::span<ParallelStep>) {
+        throw std::logic_error("parallel mode not supported");
+    }
+    virtual void parallel_cancel(int) {}
 
     virtual GenerateStats generate(
         const Prompt& prompt, int max_new_tokens, const Sampling& sampling,

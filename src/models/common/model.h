@@ -67,6 +67,8 @@ struct RuntimeConfig {
     bool use_cuda_graphs = true;
     bool use_pruned_unembed = true;
     bool enable_spec = false;
+    int parallel_slots = 1;
+    bool parallel_mode = false;
     std::size_t vram_budget_bytes = 0;
     std::optional<std::size_t> moe_host_bytes;
     bool is_vram_tight = false;
@@ -92,6 +94,12 @@ struct SpecStats {
     int accepted_tokens = 0;
     std::optional<int> verified_tokens;
     FinishReason finish = FinishReason::stop;
+};
+
+struct DecodeRow {
+    int slot = 0;
+    int32_t token = 0;
+    int position = 0;
 };
 
 class ModelRuntime {
@@ -124,6 +132,20 @@ class ModelRuntime {
     virtual void bind_drafter(draft::Drafter* drafter) = 0;
     virtual void finalize_ctx_and_graphs(int fitted_ctx_tokens) = 0;
     virtual void reset_state() = 0;
+    virtual int parallel_slots() const noexcept { return 1; }
+    virtual void select_slot(int slot) {
+        if (slot != 0) throw std::logic_error("model has no parallel slots");
+    }
+    virtual const float* decode_rows(std::span<const DecodeRow>) {
+        throw std::logic_error("model has no batched decode");
+    }
+    virtual int32_t sample_row(const float*, const Sampling&, int) {
+        throw std::logic_error("model has no batched sampler");
+    }
+    virtual void sample_rows(const float*, std::span<const Sampling* const>,
+                             std::span<const int>, std::span<int32_t>) {
+        throw std::logic_error("model has no batched sampler");
+    }
 
     virtual void set_inputs(std::span<const int32_t> tokens, int position) = 0;
     virtual const float* run_step(int m) = 0;

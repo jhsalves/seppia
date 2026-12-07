@@ -55,7 +55,7 @@ void Job::mark_started() {
     started_at_ = Clock::now();
 }
 
-void Job::push(const std::vector<int32_t>& tokens) {
+void Job::push(std::span<const int32_t> tokens) {
     if (tokens.empty()) return;
     {
         std::lock_guard lock(mu_);
@@ -85,6 +85,7 @@ Scheduler::Scheduler(Engine& engine, std::vector<int32_t> stop_ids, int max_queu
       stop_list_(std::move(stop_ids)),
       stop_set_(stop_list_.begin(), stop_list_.end()),
       max_queue_(std::max(0, max_queue)),
+      slots_(engine.parallel_mode() ? static_cast<std::size_t>(engine.parallel_slots()) : 0),
       worker_([this] { worker_loop(); }) {}
 
 Scheduler::~Scheduler() { close(); }
@@ -93,8 +94,10 @@ bool Scheduler::submit(std::shared_ptr<Job> job) {
     if (!job) return false;
     {
         std::lock_guard lock(mu_);
-        const int in_flight = static_cast<int>(waiting_.size()) + (active_ != nullptr ? 1 : 0);
-        if (closed_ || in_flight >= 1 + max_queue_) return false;
+        const int running = slots_.empty() ? (active_ != nullptr ? 1 : 0) :
+            static_cast<int>(std::count_if(slots_.begin(), slots_.end(), [](const auto& p) { return p != nullptr; }));
+        const int in_flight = static_cast<int>(waiting_.size()) + running;
+        if (closed_ || in_flight >= engine_.parallel_slots() + max_queue_) return false;
         waiting_.push_back(std::move(job));
     }
     cv_.notify_all();
@@ -118,11 +121,10 @@ void Scheduler::withdraw(const std::shared_ptr<Job>& job) {
 
 SchedulerStats Scheduler::stats() const {
     std::lock_guard lock(mu_);
-    return SchedulerStats{
-        static_cast<int>(waiting_.size()),
-        active_ != nullptr,
-        max_queue_,
-    };
+    const int running = slots_.empty() ? (active_ != nullptr ? 1 : 0) :
+        static_cast<int>(std::count_if(slots_.begin(), slots_.end(), [](const auto& p) { return p != nullptr; }));
+    return SchedulerStats{static_cast<int>(waiting_.size()), running > 0, max_queue_, running,
+                          engine_.parallel_slots()};
 }
 
 void Scheduler::close() {
@@ -136,12 +138,17 @@ void Scheduler::close() {
         }
         waiting_.clear();
         if (active_) active_->cancel();
+        for (const auto& slot : slots_) if (slot) slot->cancel();
     }
     cv_.notify_all();
     if (worker_.joinable()) worker_.join();
 }
 
 void Scheduler::worker_loop() {
+    if (!slots_.empty()) {
+        parallel_loop();
+        return;
+    }
     for (;;) {
         std::shared_ptr<Job> job;
         {
@@ -157,6 +164,105 @@ void Scheduler::worker_loop() {
         {
             std::lock_guard lock(mu_);
             active_.reset();
+        }
+    }
+}
+
+void Scheduler::release_slot(int slot, const std::shared_ptr<Job>& job, const ParallelStep& result) {
+    if (result.token && !job->is_cancelled()) job->push(std::span<const int32_t>(&*result.token, 1));
+    if (!result.done) return;
+    job->finish();
+    std::lock_guard lock(mu_);
+    slots_[static_cast<std::size_t>(slot)].reset();
+}
+
+void Scheduler::parallel_loop() {
+    std::array<int, 8> ids{};
+    std::array<ParallelStep, 8> results{};
+    while (true) {
+        {
+            std::unique_lock lock(mu_);
+            cv_.wait(lock, [&] {
+                return closed_ || !waiting_.empty() ||
+                    std::any_of(slots_.begin(), slots_.end(), [](const auto& p) { return p != nullptr; });
+            });
+            if (!closed_ && !waiting_.empty() &&
+                std::none_of(slots_.begin(), slots_.end(), [](const auto& p) { return p != nullptr; })) {
+                const auto delay = waiting_.front()->prompt_ids.size() >= 256 ? 20 : 2;
+                cv_.wait_for(lock, std::chrono::milliseconds(delay), [&] {
+                    return closed_ || waiting_.size() >= slots_.size();
+                });
+            }
+            if (closed_) {
+                for (auto& job : slots_) {
+                    if (job) { job->finish(); job.reset(); }
+                }
+                return;
+            }
+        }
+        int shared_prefix = 0;
+        {
+            std::lock_guard lock(mu_);
+            if (waiting_.size() > 1 &&
+                std::none_of(slots_.begin(), slots_.end(), [](const auto& p) { return p != nullptr; })) {
+                const auto& first = waiting_.front()->prompt_ids;
+                std::size_t prefix = first.size();
+                const std::size_t n = std::min(waiting_.size(), slots_.size());
+                for (std::size_t j = 1; j < n && prefix >= 256; ++j) {
+                    const auto& other = waiting_[j]->prompt_ids;
+                    prefix = std::min(prefix, other.size());
+                    prefix = static_cast<std::size_t>(std::mismatch(first.begin(),
+                        first.begin() + static_cast<std::ptrdiff_t>(prefix), other.begin()).first - first.begin());
+                }
+                if (prefix >= 256) shared_prefix = static_cast<int>(prefix);
+            }
+        }
+        for (int i = 0; i < static_cast<int>(slots_.size()); ++i) {
+            std::shared_ptr<Job> job;
+            {
+                std::lock_guard lock(mu_);
+                if (closed_ || waiting_.empty() || slots_[static_cast<std::size_t>(i)]) continue;
+                job = waiting_.front();
+                waiting_.pop_front();
+                slots_[static_cast<std::size_t>(i)] = job;
+            }
+            try {
+                job->mark_started();
+                if (job->is_cancelled()) {
+                    release_slot(i, job, {std::nullopt, true, {}});
+                    continue;
+                }
+                const auto result = engine_.parallel_start(i, Prompt{job->prompt_ids, job->images},
+                    job->max_new_tokens, job->sampling, stop_list_, job->cancel_token(), shared_prefix);
+                shared_prefix = 0;
+                release_slot(i, job, result);
+            } catch (const std::exception& e) {
+                engine_.parallel_cancel(i);
+                job->fail(std::string("generation failed: ") + e.what());
+                release_slot(i, job, {std::nullopt, true, {}});
+            }
+        }
+        std::size_t count = 0;
+        for (int i = 0; i < static_cast<int>(slots_.size()); ++i) {
+            if (slots_[static_cast<std::size_t>(i)]) ids[count++] = i;
+        }
+        if (count == 0) continue;
+        try {
+            engine_.parallel_step(std::span(ids).first(count), std::span(results).first(count));
+            for (std::size_t j = 0; j < count; ++j) {
+                const int id = ids[j];
+                const auto job = slots_[static_cast<std::size_t>(id)];
+                release_slot(id, job, results[j]);
+            }
+        } catch (const std::exception& e) {
+            for (std::size_t j = 0; j < count; ++j) {
+                const int id = ids[j];
+                const auto job = slots_[static_cast<std::size_t>(id)];
+                if (!job) continue;
+                engine_.parallel_cancel(id);
+                job->fail(std::string("generation failed: ") + e.what());
+                release_slot(id, job, {std::nullopt, true, {}});
+            }
         }
     }
 }

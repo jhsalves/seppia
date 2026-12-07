@@ -124,8 +124,8 @@ std::vector<SlabEvicted> Slab::clear() {
 }
 
 std::optional<PrefixMatch> Slab::find_prefix(std::span<const int32_t> prompt,
-                                             int min_tokens) const {
-    return find_longest_prefix(slots_, prompt, min_tokens, Location::host_ram);
+                                             int min_tokens, bool allow_equal) const {
+    return find_longest_prefix(slots_, prompt, min_tokens, Location::host_ram, allow_equal);
 }
 
 std::optional<SlabAllocation> Slab::lookup(uint64_t id) const {

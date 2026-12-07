@@ -46,6 +46,8 @@ models::RuntimeConfig make_runtime_config(const ResolvedOptions& resolved, const
     cfg.use_cuda_graphs = resolved.options.use_cuda_graphs;
     cfg.use_pruned_unembed = allow_pruned_unembed;
     cfg.enable_spec = enable_spec;
+    cfg.parallel_slots = resolved.options.parallel_slots;
+    cfg.parallel_mode = resolved.options.parallel_mode;
     cfg.vram_budget_bytes = resolved.vram_budget_bytes;
     cfg.moe_host_bytes = resolved.options.moe_host_bytes;
     cfg.is_vram_tight = resolved.is_vram_tight;
@@ -79,16 +81,23 @@ int fit_ctx_or_throw(const ResolvedOptions& resolved, std::size_t margin_bytes, 
 }
 
 Session::Session(models::ModelRuntime& runtime, draft::Drafter* drafter, tier::Store* store,
-                 int min_park_tokens) noexcept
+                 int min_park_tokens, bool allow_equal) noexcept
     : runtime_(runtime),
       drafter_(drafter),
       store_(store),
-      min_park_tokens_(std::max(0, min_park_tokens)) {}
+      min_park_tokens_(std::max(0, min_park_tokens)), allow_equal_(allow_equal) {}
+
+bool Session::checkpoint_matches(std::span<const int32_t> ids, int minimum) const noexcept {
+    return has_checkpoint_ && checkpoint_ids_.size() >= static_cast<std::size_t>(minimum) &&
+        checkpoint_ids_.size() <= ids.size() &&
+        std::equal(checkpoint_ids_.begin(), checkpoint_ids_.end(), ids.begin());
+}
 
 bool Session::park_checkpoint() {
     if (store_ == nullptr || !has_checkpoint_) return false;
     const int n = static_cast<int>(checkpoint_ids_.size());
     if (n < min_park_tokens_) return false;
+    if (allow_equal_ && store_->find_prefix(checkpoint_ids_, n, true)) return true;
 
     tier::Entry entry;
     entry.tokens = checkpoint_ids_;
@@ -114,7 +123,7 @@ void Session::reset_all() {
     drafter_in_step_ = true;
 }
 
-Session::PrefillOutcome Session::prepare_and_prefill(const Prompt& prompt, CancelToken cancel) {
+Session::PrefillOutcome Session::prepare_and_prefill(const Prompt& prompt, CancelToken cancel, int max_chunk_tokens) {
     const std::span<const int32_t> ids = prompt.ids;
     SEPPIA_CHECK(!ids.empty(), "Session::prepare_and_prefill: prompt is empty");
     const std::size_t n = ids.size();
@@ -135,7 +144,7 @@ Session::PrefillOutcome Session::prepare_and_prefill(const Prompt& prompt, Cance
     std::optional<tier::PrefixMatch> parked_match;
     if (store_ != nullptr) {
         const int min_tokens = std::max(min_park_tokens_, static_cast<int>(live_matched) + 1);
-        parked_match = store_->find_prefix(ids, min_tokens);
+        parked_match = store_->find_prefix(ids, min_tokens, allow_equal_);
     }
 
     int start = 0;
@@ -148,7 +157,7 @@ Session::PrefillOutcome Session::prepare_and_prefill(const Prompt& prompt, Cance
         park_checkpoint();
 
         bool restored = false;
-        if (meta != nullptr && !meta->entry.tokens.empty() && meta->entry.tokens.size() < n) {
+        if (meta != nullptr && !meta->entry.tokens.empty() && meta->entry.tokens.size() <= n) {
             const int matched = static_cast<int>(meta->entry.tokens.size());
             std::vector<DeviceSpan> dst = runtime_.park_write_spans(matched);
             if (drafter_ != nullptr) {
@@ -196,9 +205,11 @@ Session::PrefillOutcome Session::prepare_and_prefill(const Prompt& prompt, Cance
         reuse = ReuseMode::none;
     }
 
-    if (static_cast<std::size_t>(start) < n) {
+    const std::size_t target = max_chunk_tokens > 0 ?
+        std::min(n, static_cast<std::size_t>(start) + static_cast<std::size_t>(max_chunk_tokens)) : n;
+    if (static_cast<std::size_t>(start) < target) {
         const models::PrefillRequest req{
-            .tokens = ids.subspan(static_cast<std::size_t>(start)),
+            .tokens = ids.subspan(static_cast<std::size_t>(start), target - static_cast<std::size_t>(start)),
             .images = prompt.images,
             .start_pos = start,
             .record_taps = drafter_ != nullptr && drafter_->has_taps(),
@@ -209,16 +220,18 @@ Session::PrefillOutcome Session::prepare_and_prefill(const Prompt& prompt, Cance
             return PrefillOutcome{nullptr, start, reuse, true};
         }
         last_logits_dev = pre.last_logits_dev;
-        tokens_in_state_.assign(ids.begin(), ids.end());
+        tokens_in_state_.assign(ids.begin(), ids.begin() + static_cast<std::ptrdiff_t>(target));
         drafter_in_step_ = true;
 
-        runtime_.save_device_checkpoint();
-        if (drafter_ != nullptr) drafter_->save_checkpoint(runtime_.stream());
-        checkpoint_ids_ = tokens_in_state_;
-        has_checkpoint_ = true;
+        if (target == n) {
+            runtime_.save_device_checkpoint();
+            if (drafter_ != nullptr) drafter_->save_checkpoint(runtime_.stream());
+            checkpoint_ids_ = tokens_in_state_;
+            has_checkpoint_ = true;
+        }
     }
 
-    return PrefillOutcome{last_logits_dev, start, reuse, false};
+    return PrefillOutcome{last_logits_dev, start, reuse, false, static_cast<int>(target)};
 }
 
 void Session::note_decoded(std::span<const int32_t> materialized_tokens, bool drafter_synced) {

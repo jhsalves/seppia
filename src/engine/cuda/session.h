@@ -28,15 +28,17 @@ class Session {
         int reused_tokens = 0;
         ReuseMode reuse = ReuseMode::none;
         bool cancelled = false;
+        int processed_tokens = 0;
     };
 
     Session(models::ModelRuntime& runtime, draft::Drafter* drafter, tier::Store* store,
-            int min_park_tokens) noexcept;
+            int min_park_tokens, bool allow_equal = false) noexcept;
 
-    PrefillOutcome prepare_and_prefill(const Prompt& prompt, CancelToken cancel);
+    PrefillOutcome prepare_and_prefill(const Prompt& prompt, CancelToken cancel, int max_chunk_tokens = 0);
     void note_decoded(std::span<const int32_t> materialized_tokens, bool drafter_synced);
     void forget_state() noexcept;
     bool park_checkpoint();
+    bool checkpoint_matches(std::span<const int32_t> ids, int minimum) const noexcept;
 
     int used_ctx_tokens() const noexcept { return static_cast<int>(tokens_in_state_.size()); }
 
@@ -47,6 +49,7 @@ class Session {
     draft::Drafter* drafter_ = nullptr;
     tier::Store* store_ = nullptr;
     int min_park_tokens_ = 256;
+    bool allow_equal_ = false;
 
     std::vector<int32_t> tokens_in_state_;
     std::vector<int32_t> checkpoint_ids_;
